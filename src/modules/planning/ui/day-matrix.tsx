@@ -49,7 +49,9 @@ export function DayMatrix({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const previousStageWidth = useRef<number | null>(null);
   const transitionTimer = useRef<number | null>(null);
-  const visibleTasks = tasks.filter((task) => task.status !== "DONE").slice(0, 60);
+  const pointPicker = useRef<HTMLDivElement>(null);
+  const focusPointPicker = useRef(false);
+  const visibleTasks = tasks.filter((task) => task.status !== "DONE");
   const groups = matrixGroups(
     visibleTasks,
     today,
@@ -102,9 +104,30 @@ export function DayMatrix({
     }
   }, [arrangement]);
 
-  const calloutTask =
-    visibleTasks.find((task) => task.id === (hovered ?? selected)) ?? null;
-  const selectedTask = visibleTasks.find((task) => task.id === selected) ?? null;
+  // At a shared coordinate the foremost dot is the pointer target. Every
+  // member, not just that dot, must be selectable without leaving Figure.
+  const points = new Map<string, Task[]>();
+  const dots = visibleTasks.map((task) => {
+    const figure = matrixFigurePoint(task, today, stageWidth);
+    const key = `${figure.x}:${figure.y}`;
+    if (mode === "figure") {
+      const members = points.get(key);
+      if (members) members.push(task);
+      else points.set(key, [task]);
+    }
+    return { task, figure, key };
+  });
+  const callout = dots.find(({ task }) => task.id === (hovered ?? selected));
+  const selectedDot = dots.find(({ task }) => task.id === selected);
+  const selectedTask = selectedDot?.task;
+  const selectedPoint = selectedDot ? points.get(selectedDot.key) : undefined;
+
+  useEffect(() => {
+    if (focusPointPicker.current) {
+      focusPointPicker.current = false;
+      pointPicker.current?.focus();
+    }
+  }, [selected]);
 
   return (
     <section className="day-view matrix-5a">
@@ -126,23 +149,26 @@ export function DayMatrix({
             <strong>Urgency →</strong>
             <span>due today</span>
           </div>
-          {calloutTask && (
+          {callout && (
             <div
               className="matrix-hover-callout"
               style={{
-                top: `${matrixFigurePoint(calloutTask, today, stageWidth).y - 18}px`,
+                top: `${callout.figure.y - 18}px`,
                 left: `${Math.min(520, stageWidth || 520) + 24}px`
               }}
             >
-              <strong>{calloutTask.title}</strong>
+              <strong>{callout.task.title}</strong>
               <span>
-                {taskQuadrant(calloutTask, today).shortLabel} ·{" "}
-                {matrixProjectName(calloutTask, projects)} ·{" "}
-                {formatMinutes(calloutTask.estimateMinutes)}
-                {calloutTask.deadline
-                  ? ` · due ${formatShortDate(calloutTask.deadline)}`
+                {taskQuadrant(callout.task, today).shortLabel} ·{" "}
+                {matrixProjectName(callout.task, projects)} ·{" "}
+                {formatMinutes(callout.task.estimateMinutes)}
+                {callout.task.deadline
+                  ? ` · due ${formatShortDate(callout.task.deadline)}`
                   : ""}
               </span>
+              {(points.get(callout.key)?.length ?? 0) > 1 && (
+                <span>{points.get(callout.key)?.length} tasks at this point · select to choose</span>
+              )}
             </div>
           )}
         </div>
@@ -181,8 +207,7 @@ export function DayMatrix({
             </header>
           );
         })}
-        {visibleTasks.map((task, index) => {
-          const figure = matrixFigurePoint(task, today, stageWidth);
+        {dots.map(({ task, figure, key }, index) => {
           const table = tableGeometry.tasks.get(task.id) ?? { x: 14, y: 15 };
           const color = matrixProjectColor(task.projectId);
           const position = layout === "tables" ? table : figure;
@@ -210,6 +235,10 @@ export function DayMatrix({
               onBlur={() => setHovered(null)}
               onClick={() => {
                 if (mode === "figure") {
+                  if ((points.get(key)?.length ?? 0) > 1) {
+                    if (pointPicker.current) pointPicker.current.focus();
+                    else focusPointPicker.current = true;
+                  }
                   setSelected(task.id);
                   return;
                 }
@@ -240,6 +269,30 @@ export function DayMatrix({
       </div>
       {mode === "figure" && selectedTask && (
         <div className="matrix-selection-caption">
+          {selectedPoint && selectedPoint.length > 1 && (
+            <div
+              className="matrix-point-picker"
+              role="group"
+              aria-label="Tasks at this Figure point"
+              ref={pointPicker}
+              tabIndex={-1}
+            >
+              <span>{selectedPoint.length} tasks at this point</span>
+              <div className="matrix-point-options">
+                {selectedPoint.map((task) => (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    key={task.id}
+                    aria-pressed={task.id === selectedTask.id}
+                    onClick={() => setSelected(task.id)}
+                  >
+                    {task.title} · {matrixProjectName(task, projects)} · {formatMinutes(task.estimateMinutes)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
           <span>
             <strong>{selectedTask.title}</strong>
             <small>

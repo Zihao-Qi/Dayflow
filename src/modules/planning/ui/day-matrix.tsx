@@ -49,7 +49,7 @@ export function DayMatrix({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const previousStageWidth = useRef<number | null>(null);
   const transitionTimer = useRef<number | null>(null);
-  const visibleTasks = tasks.filter((task) => task.status !== "DONE").slice(0, 60);
+  const visibleTasks = tasks.filter((task) => task.status !== "DONE");
   const groups = matrixGroups(
     visibleTasks,
     today,

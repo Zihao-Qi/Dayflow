@@ -5,7 +5,7 @@ const titleFor = (position: number) => `Backlog fixture task ${position}`;
 
 test.beforeEach(() => resetTestDatabase());
 
-async function createBacklog(page: Page) {
+async function createBacklog(page: Page, isolatedPositions = [61]) {
   const ids: string[] = [];
   for (let position = 1; position <= 65; position++) {
     const response = await page.request.post("/api/tasks", {
@@ -13,9 +13,7 @@ async function createBacklog(page: Page) {
         title: titleFor(position),
         date: null,
         estimateMinutes: 25,
-        // Put Task 61 at a different Figure point from the other fixtures so
-        // this tests a real pointer action, not forced input on an occluded dot.
-        importanceScore: position === 61 ? 5 : 3
+        importanceScore: isolatedPositions.includes(position) ? 5 : 3
       }
     });
     expect(response.status()).toBe(201);
@@ -25,12 +23,12 @@ async function createBacklog(page: Page) {
   expect(bootstrap.status()).toBe(200);
   const { tasks } = await bootstrap.json() as { tasks: Array<{ id: string; date: string | null; status: string }> };
   expect(tasks.filter((task) => task.date === null && task.status !== "DONE").map((task) => task.id)).toEqual(ids);
-  return ids[60];
+  return { ids, task61: ids[60] };
 }
 
 for (const arrangement of ["Quadrant", "Project", "Due", "Figure"]) {
   test(`${arrangement} makes Backlog task 61 and later reachable`, async ({ page }) => {
-    const taskId = await createBacklog(page);
+    const { task61: taskId } = await createBacklog(page);
     await page.addInitScript(() => localStorage.setItem("dayflow-first-run-seen", "1"));
     await page.goto("/");
     await page.locator('[data-nav-id="backlog"]').click();
@@ -56,3 +54,46 @@ for (const arrangement of ["Quadrant", "Project", "Due", "Figure"]) {
     }
   });
 }
+
+test("a shared Figure point lets pointer and keyboard users select every task", async ({ page }) => {
+  const { ids } = await createBacklog(page, [1, 61, 65]);
+  await page.addInitScript(() => localStorage.setItem("dayflow-first-run-seen", "1"));
+  await page.goto("/");
+  await page.locator('[data-nav-id="backlog"]').click();
+  const backlog = page.locator(".backlog-page");
+  await backlog.getByRole("radio", { name: "Figure", exact: true }).click();
+  await expect(backlog.locator(".matrix-layout-figure.matrix-phase-open")).toBeVisible();
+  const dot = backlog.getByRole("button", { name: `${titleFor(65)}, Standalone, 25m`, exact: true });
+  await dot.click(); // The top dot must receive an actual pointer event.
+  const selected = backlog.locator(".matrix-selection-caption");
+  await expect(selected.getByRole("button", { name: "Today", exact: true })).toBeVisible();
+  const picker = selected.getByRole("group", { name: "Tasks at this Figure point" });
+  await expect(picker).toBeVisible();
+  await expect(picker.getByRole("button")).toHaveCount(3);
+  const choice = (position: number) => picker.getByRole("button", { name: `${titleFor(position)} · Standalone · 25m`, exact: true });
+  await expect(choice(65)).toHaveAttribute("aria-pressed", "true");
+
+  await dot.press("Enter");
+  await expect(picker).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(choice(1)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(choice(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(selected.getByLabel(`Pick a day for ${titleFor(1)}`)).toBeVisible();
+
+  await choice(61).click();
+  await expect(choice(61)).toHaveAttribute("aria-pressed", "true");
+  await expect(selected.getByLabel(`Pick a day for ${titleFor(61)}`)).toBeVisible();
+  const scheduled = page.waitForResponse((response) => new URL(response.url()).pathname === `/api/tasks/${ids[60]}` && response.request().method() === "PATCH");
+  await selected.getByRole("button", { name: "Today", exact: true }).click();
+  expect((await scheduled).status()).toBe(200);
+  const bootstrap = await page.request.get("/api/bootstrap");
+  expect(bootstrap.status()).toBe(200);
+  const { tasks } = await bootstrap.json();
+  expect(tasks).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: ids[0], date: null }),
+    expect.objectContaining({ id: ids[60], date: expect.any(String) }),
+    expect.objectContaining({ id: ids[64], date: null })
+  ]));
+  await expect(backlog.getByRole("button", { name: `${titleFor(61)}, Standalone, 25m`, exact: true })).toHaveCount(0);
+});
